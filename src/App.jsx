@@ -8,6 +8,7 @@ import CustomComboBox from './components/CustomComboBox';
 import TableTemplate from './components/TableTemplate';
 import { KECAMATAN_PIC, KECAMATAN_LIST, PIC_LIST, SEKOLAH_DATA, RINCIAN_OPTIONS, INITIAL_DATA } from './data/constants';
 import { formatRupiah, downloadExcel, downloadExcelKendala } from './utils/helpers';
+import { getRakData } from './data/rakConstants';
 import {
   getConfiguredUrl,
   saveConfiguredUrl,
@@ -39,6 +40,21 @@ function App() {
   const [isLoading, setIsLoading] = useState(false);
   const [syncError, setSyncError] = useState('');
   const [showConfigModal, setShowConfigModal] = useState(false);
+
+  // RAK BOS 2026 States
+  const [rakData, setRakData] = useState(() => getRakData());
+  const [searchRak, setSearchRak] = useState('');
+  const [filterKecamatan, setFilterKecamatan] = useState('Semua');
+  const [filterTriwulan, setFilterTriwulan] = useState('Semua');
+  const [selectedSchoolForDetail, setSelectedSchoolForDetail] = useState(null);
+  const [isDetailModalOpen, setIsDetailModalOpen] = useState(false);
+  const [isTabelSembunyi, setIsTabelSembunyi] = useState(false);
+  const [modalTriwulanFilter, setModalTriwulanFilter] = useState('Semua');
+  const [rakPage, setRakPage] = useState(1);
+
+  const handleSearchRakChange = (e) => { setSearchRak(e.target.value); setRakPage(1); };
+  const handleFilterKecamatanChange = (e) => { setFilterKecamatan(e.target.value); setRakPage(1); };
+  const handleFilterTriwulanChange = (e) => { setFilterTriwulan(e.target.value); setRakPage(1); };
 
   // Load data from Google Sheets (if URL configured)
   const loadDataFromSheets = async () => {
@@ -406,6 +422,237 @@ function App() {
     );
   };
 
+  // ---- RENDER HALAMAN RAK BOS 2026 ----
+  const renderRakPage = () => {
+    const filteredRakData = rakData.filter(item => {
+      const matchesSearch = item.sekolah.toLowerCase().includes(searchRak.toLowerCase()) || 
+                            item.kecamatan.toLowerCase().includes(searchRak.toLowerCase());
+      const matchesKecamatan = filterKecamatan === 'Semua' || item.kecamatan === filterKecamatan;
+      return matchesSearch && matchesKecamatan;
+    });
+
+    let totalPagu = 0;
+    let totalDiajukan = 0;
+
+    const rakListWithStats = filteredRakData.map(school => {
+      const schoolSpjs = dataSpj.filter(s => s.sekolah === school.sekolah && (s.status === 'Siap Cair' || s.status === 'Menunggu Verifikasi'));
+      
+      let schoolPagu = school.paguTotal;
+      let schoolSpjFiltered = schoolSpjs;
+      
+      if (filterTriwulan !== 'Semua') {
+        schoolPagu = school.budgetLines.reduce((acc, line) => {
+          if (filterTriwulan === 'Triwulan 1') return acc + line.paguTw1;
+          if (filterTriwulan === 'Triwulan 2') return acc + line.paguTw2;
+          if (filterTriwulan === 'Triwulan 3') return acc + line.paguTw3;
+          if (filterTriwulan === 'Triwulan 4') return acc + line.paguTw4;
+          return acc;
+        }, 0);
+        
+        schoolSpjFiltered = schoolSpjs.filter(s => s.triwulan === filterTriwulan);
+      }
+      
+      const diajukan = schoolSpjFiltered.reduce((acc, s) => acc + s.nominal, 0);
+      const sisa = schoolPagu - diajukan;
+      const serapan = schoolPagu > 0 ? (diajukan / schoolPagu) * 100 : 0;
+      
+      totalPagu += schoolPagu;
+      totalDiajukan += diajukan;
+      
+      return {
+        ...school,
+        activePagu: schoolPagu,
+        activeDiajukan: diajukan,
+        activeSisa: sisa,
+        activeSerapan: serapan
+      };
+    });
+
+    const totalSisa = totalPagu - totalDiajukan;
+    const totalSerapanPersen = totalPagu > 0 ? (totalDiajukan / totalPagu) * 100 : 0;
+    const totalSisaPersen = totalPagu > 0 ? (totalSisa / totalPagu) * 100 : 0;
+
+    // Pagination
+    const itemsPerPage = 15;
+    const totalRakPages = Math.ceil(rakListWithStats.length / itemsPerPage);
+    const paginatedRakList = rakListWithStats.slice((rakPage - 1) * itemsPerPage, rakPage * itemsPerPage);
+
+    return (
+      <div className="space-y-6 animate-fade-in">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div>
+            <h2 className="text-2xl font-bold text-gray-800 flex items-center">
+              <svg className="h-7 w-7 mr-2 text-emerald-600" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.5">
+                <path strokeLinecap="round" strokeLinejoin="round" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+              </svg>
+              RAK BOS 2026
+            </h2>
+            <p className="text-sm text-gray-500 mt-1">Rencana Anggaran Kegiatan — {rakListWithStats.length} dari {rakData.length} sekolah</p>
+          </div>
+        </div>
+
+        {/* 3 PREMIUM CARDS SUMMARY */}
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+          <div className="bg-white p-6 rounded-2xl shadow-sm border border-gray-100 flex flex-col justify-between hover:shadow-md transition">
+            <p className="text-xs font-bold text-gray-400 uppercase tracking-wider">TOTAL PAGU DITAMPILKAN</p>
+            <h3 className="text-2xl font-extrabold text-gray-800 mt-2">{formatRupiah(totalPagu)}</h3>
+            <p className="text-xs text-gray-500 mt-2 font-medium">{rakListWithStats.length} sekolah</p>
+          </div>
+          
+          <div className="bg-white p-6 rounded-2xl shadow-sm border border-gray-100 flex flex-col justify-between hover:shadow-md transition bg-gradient-to-br from-amber-50/50 to-white">
+            <p className="text-xs font-bold text-amber-600 uppercase tracking-wider">SUDAH DIAJUKAN (SPJ)</p>
+            <h3 className="text-2xl font-extrabold text-amber-700 mt-2">{formatRupiah(totalDiajukan)}</h3>
+            <p className="text-xs text-amber-600 mt-2 font-semibold">{totalSerapanPersen.toFixed(1)}% dari total pagu</p>
+          </div>
+
+          <div className="bg-white p-6 rounded-2xl shadow-sm border border-gray-100 flex flex-col justify-between hover:shadow-md transition bg-gradient-to-br from-emerald-50/50 to-white">
+            <p className="text-xs font-bold text-emerald-600 uppercase tracking-wider">SISA PAGU</p>
+            <h3 className="text-2xl font-extrabold text-emerald-700 mt-2">{formatRupiah(totalSisa)}</h3>
+            <p className="text-xs text-emerald-600 mt-2 font-semibold">{totalSisaPersen.toFixed(1)}% tersisa</p>
+          </div>
+        </div>
+
+        {/* SEARCH & FILTERS BAR */}
+        <div className="bg-white p-4 rounded-2xl shadow-sm border border-gray-100 flex flex-col md:flex-row gap-4 items-center justify-between">
+          <div className="relative w-full md:max-w-md">
+            <span className="absolute inset-y-0 left-0 flex items-center pl-3 text-gray-400">
+              <svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2">
+                <path strokeLinecap="round" strokeLinejoin="round" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
+              </svg>
+            </span>
+            <input 
+              type="text" 
+              placeholder="Cari nama sekolah atau kecamatan..."
+              value={searchRak}
+              onChange={handleSearchRakChange}
+              className="w-full pl-10 pr-4 py-2.5 border border-gray-200 rounded-xl focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 text-sm outline-none transition"
+            />
+          </div>
+
+          <div className="flex gap-3 w-full md:w-auto">
+            <select 
+              value={filterKecamatan} 
+              onChange={handleFilterKecamatanChange}
+              className="flex-1 md:flex-none p-2.5 border border-gray-200 rounded-xl text-sm font-semibold text-gray-700 outline-none focus:ring-2 focus:ring-emerald-500 transition cursor-pointer"
+            >
+              <option value="Semua">Semua Kecamatan</option>
+              {KECAMATAN_LIST.map(kec => <option key={kec} value={kec}>{kec}</option>)}
+            </select>
+
+            <select 
+              value={filterTriwulan} 
+              onChange={handleFilterTriwulanChange}
+              className="flex-1 md:flex-none p-2.5 border border-gray-200 rounded-xl text-sm font-semibold text-gray-700 outline-none focus:ring-2 focus:ring-emerald-500 transition cursor-pointer"
+            >
+              <option value="Semua">Semua Triwulan</option>
+              <option value="Triwulan 1">Triwulan 1</option>
+              <option value="Triwulan 2">Triwulan 2</option>
+              <option value="Triwulan 3">Triwulan 3</option>
+              <option value="Triwulan 4">Triwulan 4</option>
+            </select>
+          </div>
+        </div>
+
+        {/* RAK DATA TABLE */}
+        <div className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="bg-emerald-600 text-white font-bold text-sm tracking-wide">
+                  <th className="py-4 px-6 text-center w-16">No</th>
+                  <th className="py-4 px-4">Sekolah</th>
+                  <th className="py-4 px-4 w-40">Kecamatan</th>
+                  <th className="py-4 px-4 text-right w-44">Pagu Total</th>
+                  <th className="py-4 px-4 text-right w-44">Diajukan</th>
+                  <th className="py-4 px-4 text-right w-44">Sisa Pagu</th>
+                  <th className="py-4 px-4 w-48">Serapan</th>
+                  <th className="py-4 px-6 text-center w-28">Aksi</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-100 text-sm font-medium text-gray-700">
+                {paginatedRakList.length > 0 ? (
+                  paginatedRakList.map((item, index) => {
+                    const globalIndex = (rakPage - 1) * itemsPerPage + index + 1;
+                    return (
+                      <tr key={item.sekolah} className="hover:bg-emerald-50/20 transition">
+                        <td className="py-4 px-6 text-center font-bold text-gray-400">{globalIndex}</td>
+                        <td className="py-4 px-4 font-bold text-gray-800">{item.sekolah}</td>
+                        <td className="py-4 px-4 text-gray-500">{item.kecamatan}</td>
+                        <td className="py-4 px-4 text-right font-semibold">{formatRupiah(item.activePagu)}</td>
+                        <td className="py-4 px-4 text-right text-amber-600 font-bold">
+                          {item.activeDiajukan > 0 ? formatRupiah(item.activeDiajukan) : '—'}
+                        </td>
+                        <td className="py-4 px-4 text-right text-emerald-600 font-bold">{formatRupiah(item.activeSisa)}</td>
+                        <td className="py-4 px-4">
+                          <div className="flex items-center space-x-2">
+                            <div className="w-full bg-gray-100 rounded-full h-2">
+                              <div 
+                                className="bg-emerald-500 h-2 rounded-full transition-all duration-500" 
+                                style={{ width: `${Math.min(item.activeSerapan, 100)}%` }}
+                              ></div>
+                            </div>
+                            <span className="text-xs text-gray-500 w-10 text-right font-bold">
+                              {item.activeSerapan.toFixed(0)}%
+                            </span>
+                          </div>
+                        </td>
+                        <td className="py-4 px-6 text-center">
+                          <button 
+                            onClick={() => {
+                              setSelectedSchoolForDetail(item);
+                              setIsDetailModalOpen(true);
+                              setIsTabelSembunyi(false);
+                            }}
+                            className="bg-emerald-50 hover:bg-emerald-100 text-emerald-700 px-3.5 py-1.5 rounded-xl font-bold transition text-xs shadow-sm hover:shadow"
+                          >
+                            👁️ Detail
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })
+                ) : (
+                  <tr>
+                    <td colSpan="8" className="py-12 text-center text-gray-400 font-bold">
+                      Tidak ada sekolah yang cocok dengan pencarian Anda.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+
+          {/* PAGINATION PANEL */}
+          {totalRakPages > 1 && (
+            <div className="bg-gray-50 px-6 py-4 flex items-center justify-between border-t border-gray-100">
+              <span className="text-xs font-bold text-gray-500">
+                Menampilkan halaman {rakPage} dari {totalRakPages} ({rakListWithStats.length} sekolah)
+              </span>
+              <div className="flex space-x-1.5">
+                <button 
+                  disabled={rakPage === 1}
+                  onClick={() => setRakPage(prev => Math.max(prev - 1, 1))}
+                  className="px-3.5 py-1.5 bg-white border border-gray-200 rounded-lg text-xs font-bold hover:bg-gray-50 transition disabled:opacity-50"
+                >
+                  Sebelumnya
+                </button>
+                <button 
+                  disabled={rakPage === totalRakPages}
+                  onClick={() => setRakPage(prev => Math.min(prev + 1, totalRakPages))}
+                  className="px-3.5 py-1.5 bg-white border border-gray-200 rounded-lg text-xs font-bold hover:bg-gray-50 transition disabled:opacity-50"
+                >
+                  Selanjutnya
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  };
+
+  // ---- RENDER TAB CONTENT ----
+
   return (
     <div className="min-h-screen bg-gray-100 flex font-sans">
       {/* SIDEBAR */}
@@ -430,6 +677,14 @@ function App() {
           </button>
           <button onClick={() => setActiveTab('kendala')} className={`w-full flex items-center space-x-3 px-4 py-3 rounded-xl text-sm font-medium ${activeTab === 'kendala' ? 'bg-blue-50 text-blue-700' : 'text-gray-600 hover:bg-gray-50'}`}>
             <IconAlertCircle /> <span>Revisi &amp; Tunda</span>
+          </button>
+          
+          <button onClick={() => setActiveTab('rak')} className={`w-full flex items-center space-x-3 px-4 py-3 rounded-xl text-sm font-medium ${activeTab === 'rak' ? 'bg-blue-50 text-blue-700' : 'text-gray-600 hover:bg-gray-50'}`}>
+            <svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2">
+              <path strokeLinecap="round" strokeLinejoin="round" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+            </svg>
+            <span className="flex-1 text-left">RAK BOS 2026</span>
+            <span className="bg-emerald-100 text-emerald-800 text-xs px-2 rounded-full font-bold">389</span>
           </button>
         </nav>
       </aside>
@@ -506,6 +761,7 @@ function App() {
           )}
           {activeTab === 'dashboard' && renderDashboard()}
           {activeTab === 'penerimaan' && renderPenerimaan()}
+          {activeTab === 'rak' && renderRakPage()}
           {(activeTab === 'verifikasi' || activeTab === 'siapCair' || activeTab === 'kendala') && renderTabContent()}
         </div>
       </main>
@@ -734,6 +990,198 @@ function App() {
           </div>
         </div>
       )}
+
+      {/* MODAL DETAIL RAK SEKOLAH BULANAN */}
+      {isDetailModalOpen && selectedSchoolForDetail && (() => {
+        const school = selectedSchoolForDetail;
+        const schoolSpjs = dataSpj.filter(s => s.sekolah === school.sekolah && (s.status === 'Siap Cair' || s.status === 'Menunggu Verifikasi'));
+        
+        let filteredBudgetLines = school.budgetLines;
+        let activeSchoolSpjs = schoolSpjs;
+        
+        if (modalTriwulanFilter !== 'Semua') {
+          activeSchoolSpjs = schoolSpjs.filter(s => s.triwulan === modalTriwulanFilter);
+        }
+        
+        const sudahDiajukan = activeSchoolSpjs.reduce((acc, s) => acc + s.nominal, 0);
+        
+        const totalPaguSekolah = modalTriwulanFilter === 'Semua' 
+          ? school.paguTotal 
+          : school.budgetLines.reduce((acc, line) => {
+              if (modalTriwulanFilter === 'Triwulan 1') return acc + line.paguTw1;
+              if (modalTriwulanFilter === 'Triwulan 2') return acc + line.paguTw2;
+              if (modalTriwulanFilter === 'Triwulan 3') return acc + line.paguTw3;
+              if (modalTriwulanFilter === 'Triwulan 4') return acc + line.paguTw4;
+              return acc;
+            }, 0);
+            
+        const sisaPaguSekolah = totalPaguSekolah - sudahDiajukan;
+        const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
+
+        return (
+          <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4 animate-fade-in">
+            <div className="bg-white rounded-2xl max-w-7xl w-full p-6 shadow-xl flex flex-col max-h-[90vh] overflow-hidden">
+              
+              {/* MODAL HEADER */}
+              <div className="bg-emerald-600 -mx-6 -mt-6 px-6 py-4 flex justify-between items-center text-white">
+                <div>
+                  <h3 className="text-xl font-extrabold tracking-tight">{school.sekolah}</h3>
+                  <p className="text-xs opacity-90 font-medium mt-0.5">Kecamatan: {school.kecamatan} • PIC: <span className="font-bold underline">{school.pic}</span></p>
+                </div>
+                <button 
+                  onClick={() => setIsDetailModalOpen(false)}
+                  className="p-1 hover:bg-emerald-700 rounded-full transition outline-none"
+                >
+                  <svg className="h-6 w-6 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.5">
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+                  </svg>
+                </button>
+              </div>
+
+              {/* CARD RINGKASAN DI MODAL */}
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4 my-5 flex-shrink-0">
+                <div className="bg-gray-50 border border-gray-100 p-4 rounded-xl text-center">
+                  <p className="text-[10px] font-bold text-gray-400 uppercase tracking-wider">TOTAL PAGU SETAHUN</p>
+                  <h4 className="text-lg font-extrabold text-gray-800 mt-1">{formatRupiah(totalPaguSekolah)}</h4>
+                </div>
+                <div className="bg-amber-50/50 border border-amber-100 p-4 rounded-xl text-center">
+                  <p className="text-[10px] font-bold text-amber-600 uppercase tracking-wider">SUDAH DIAJUKAN</p>
+                  <h4 className="text-lg font-extrabold text-amber-700 mt-1">{formatRupiah(sudahDiajukan)}</h4>
+                </div>
+                <div className="bg-emerald-50/50 border border-emerald-100 p-4 rounded-xl text-center">
+                  <p className="text-[10px] font-bold text-emerald-600 uppercase tracking-wider">SISA PAGU</p>
+                  <h4 className="text-lg font-extrabold text-emerald-700 mt-1">{formatRupiah(sisaPaguSekolah)}</h4>
+                </div>
+              </div>
+
+              {/* FILTER & TOGGLE BUTTONS */}
+              <div className="flex justify-between items-center mb-4 flex-shrink-0">
+                <div className="flex items-center space-x-2">
+                  <select 
+                    value={modalTriwulanFilter}
+                    onChange={(e) => setModalTriwulanFilter(e.target.value)}
+                    className="p-2 border border-gray-200 rounded-lg text-xs font-bold text-gray-700 outline-none focus:ring-2 focus:ring-emerald-500 cursor-pointer bg-white"
+                  >
+                    <option value="Semua">Semua Triwulan</option>
+                    <option value="Triwulan 1">Triwulan 1</option>
+                    <option value="Triwulan 2">Triwulan 2</option>
+                    <option value="Triwulan 3">Triwulan 3</option>
+                    <option value="Triwulan 4">Triwulan 4</option>
+                  </select>
+                  <span className="text-xs font-bold text-gray-400">
+                    {filteredBudgetLines.length} rekening belanja
+                  </span>
+                </div>
+
+                <button 
+                  onClick={() => setIsTabelSembunyi(!isTabelSembunyi)}
+                  className="flex items-center space-x-1.5 px-3 py-2 border border-gray-200 rounded-xl text-xs font-bold text-gray-600 hover:bg-gray-50 transition shadow-sm"
+                >
+                  <span>{isTabelSembunyi ? '👁️ Tampilkan Tabel' : '👁️‍🗨️ Sembunyikan Tabel'}</span>
+                </button>
+              </div>
+
+              {/* TABLE CONTAINER */}
+              <div className="flex-1 overflow-y-auto min-h-0 border rounded-2xl border-gray-100">
+                {!isTabelSembunyi ? (
+                  <div className="overflow-x-auto h-full">
+                    <table className="w-full text-left border-collapse min-w-[1200px]">
+                      <thead className="sticky top-0 z-10">
+                        <tr className="bg-emerald-600 text-white font-bold text-xs uppercase tracking-wider text-center border-b">
+                          <th className="py-3 px-4 text-left font-bold" rowSpan="2">Rekening Belanja</th>
+                          <th className="py-2 px-2 border-b border-l border-emerald-500" colSpan="4">Alokasi Pagu Anggaran (Triwulan)</th>
+                          <th className="py-2 px-2 border-b border-l border-emerald-500" colSpan="12">Realisasi SPJ Bulanan (Laporan)</th>
+                          <th className="py-3 px-4 text-right font-bold w-36 border-l border-emerald-500" rowSpan="2">Sisa Pagu</th>
+                        </tr>
+                        <tr className="bg-emerald-700 text-white font-semibold text-[10px] text-center border-b border-emerald-800">
+                          <th className="py-2 px-2 border-l border-emerald-600 w-20">TW 1</th>
+                          <th className="py-2 px-2 border-l border-emerald-600 w-20">TW 2</th>
+                          <th className="py-2 px-2 border-l border-emerald-600 w-20">TW 3</th>
+                          <th className="py-2 px-2 border-l border-emerald-600 w-20">TW 4</th>
+                          
+                          {MONTH_NAMES.map(m => (
+                            <th key={m} className="py-2 px-1 border-l border-emerald-600 w-14">{m}</th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-gray-100 text-xs font-semibold text-gray-700">
+                        {filteredBudgetLines.map((line) => {
+                          const lineSpjs = activeSchoolSpjs.filter(s => s.rincian === line.rincian);
+                          const totalLineDiajukan = lineSpjs.reduce((acc, s) => acc + s.nominal, 0);
+                          
+                          let activeLinePagu = line.paguTotal;
+                          if (modalTriwulanFilter !== 'Semua') {
+                            if (modalTriwulanFilter === 'Triwulan 1') activeLinePagu = line.paguTw1;
+                            if (modalTriwulanFilter === 'Triwulan 2') activeLinePagu = line.paguTw2;
+                            if (modalTriwulanFilter === 'Triwulan 3') activeLinePagu = line.paguTw3;
+                            if (modalTriwulanFilter === 'Triwulan 4') activeLinePagu = line.paguTw4;
+                          }
+                          
+                          const sisaLinePagu = activeLinePagu - totalLineDiajukan;
+
+                          return (
+                            <tr key={line.rincian} className="hover:bg-gray-50/50 transition">
+                              <td className="py-3 px-4 font-bold text-gray-800 border-r text-wrap max-w-xs">{line.rincian}</td>
+                              
+                              {/* Budgets */}
+                              <td className={`py-3 px-2 text-right border-r font-medium ${modalTriwulanFilter !== 'Semua' && modalTriwulanFilter !== 'Triwulan 1' ? 'text-gray-300' : ''}`}>
+                                {formatRupiah(line.paguTw1)}
+                              </td>
+                              <td className={`py-3 px-2 text-right border-r font-medium ${modalTriwulanFilter !== 'Semua' && modalTriwulanFilter !== 'Triwulan 2' ? 'text-gray-300' : ''}`}>
+                                {formatRupiah(line.paguTw2)}
+                              </td>
+                              <td className={`py-3 px-2 text-right border-r font-medium ${modalTriwulanFilter !== 'Semua' && modalTriwulanFilter !== 'Triwulan 3' ? 'text-gray-300' : ''}`}>
+                                {formatRupiah(line.paguTw3)}
+                              </td>
+                              <td className={`py-3 px-2 text-right border-r font-medium ${modalTriwulanFilter !== 'Semua' && modalTriwulanFilter !== 'Triwulan 4' ? 'text-gray-300' : ''}`}>
+                                {formatRupiah(line.paguTw4)}
+                              </td>
+                              
+                              {/* Months */}
+                              {MONTH_NAMES.map((_, mIndex) => {
+                                const m = mIndex + 1;
+                                const monthSpjs = lineSpjs.filter(s => parseInt(s.tanggal.split('-')[1], 10) === m);
+                                const monthSpent = monthSpjs.reduce((acc, s) => acc + s.nominal, 0);
+                                return (
+                                  <td key={m} className="py-3 px-1 text-center border-r font-bold text-amber-600 bg-amber-50/10">
+                                    {monthSpent > 0 ? formatRupiah(monthSpent) : '—'}
+                                  </td>
+                                );
+                              })}
+                              
+                              <td className="py-3 px-4 text-right font-extrabold text-emerald-600 bg-emerald-50/10">
+                                {formatRupiah(sisaLinePagu)}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <div className="flex flex-col items-center justify-center py-20 text-gray-400 font-bold bg-gray-50 h-full">
+                    <svg className="h-16 w-16 text-gray-300 mb-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="1.5">
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M3.75 3v16.5c0 .621.504 1.125 1.125 1.125h14.25c.621 0 1.125-.504 1.125-1.125V3M3.75 3h16.5M3.75 3a1.125 1.125 0 011.125-1.125h14.25c.621 0 1.125.504 1.125 1.125M7.5 12h9m-9-3h9m-9 6h9" />
+                    </svg>
+                    Tabel data telah disembunyikan atas permintaan Anda.
+                  </div>
+                )}
+              </div>
+
+              {/* FOOTER ACTIONS */}
+              <div className="flex justify-end pt-4 border-t mt-4 flex-shrink-0">
+                <button 
+                  onClick={() => setIsDetailModalOpen(false)}
+                  className="px-6 py-2.5 bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-xl text-xs font-bold transition shadow-sm"
+                >
+                  Tutup
+                </button>
+              </div>
+
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }
